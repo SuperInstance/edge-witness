@@ -49,13 +49,13 @@ openssl pkeyutl -sign -rawin -inkey "$KEY" -in "$PAYLOAD" -out "$OUT/head.sig"
 # public key material for export (public only)
 openssl pkey -pubout -in "$KEY" -out "$OUT/board_pubkey.pem"
 python3 - "$OUT/board_pubkey.pub" <<'PY'
-import base64, struct, subprocess
+import base64, os, struct, subprocess
 der = subprocess.run(["openssl", "pkey", "-pubout", "-outform", "DER",
-                      "-in", "/home/arduino/.ssh/witness_ed25519.pem"],
+                      "-in", os.path.expanduser("~/.ssh/witness_ed25519.pem")],
                      capture_output=True, check=True).stdout
 raw = der[-32:]
 blob = b"ssh-ed25519" + struct.pack(">I", len(raw)) + raw
-open("/home/arduino/witness/signing/board_pubkey.pub", "w").write(
+open(os.path.expanduser("~/witness/signing/board_pubkey.pub"), "w").write(
     "ssh-ed25519 " + base64.b64encode(blob).decode() + " unoq-witness-board\n")
 PY
 echo "$FPR" > "$OUT/board_fingerprint.txt"
@@ -65,7 +65,7 @@ python3 - "$OUT" "$HEAD" "$FPR" <<'PY'
 import base64, hashlib, json, os, struct, subprocess, sys
 out, head, fpr = sys.argv[1:4]
 der = subprocess.run(["openssl", "pkey", "-pubout", "-outform", "DER",
-                      "-in", "/home/arduino/.ssh/witness_ed25519.pem"],
+                      "-in", os.path.expanduser("~/.ssh/witness_ed25519.pem")],
                      capture_output=True, check=True).stdout
 raw = der[-32:]
 sig = open(os.path.join(out, "head.sig"), "rb").read()
