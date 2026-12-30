@@ -24,6 +24,8 @@ that never saw the board's memory.
 | `tape/unoq-tape.jsonl` | the board's tape (5 records) |
 | `tape/thor-tape.jsonl` | the Thor's tape (5 records) |
 | `tape/unoq-tape-tampered.jsonl` | negative fixture — `verify_tape.py` **must** fail on this |
+| `signing/` | **signed attestation**: board-signed manifest, detached ed25519 signature, public key, clock-skew bound, and the verify/sign scripts |
+| `tape/unoq-tape-forged.jsonl` | negative fixture — chain is *self-consistent* (chain-only passes) but the signature must fail |
 | `docs/unoq-edge-witness.md` | the full report with raw command output |
 
 ## Tape format
@@ -46,6 +48,35 @@ python3 compare_tapes.py tape/unoq-tape.jsonl tape/thor-tape.jsonl
                                                    # -> cross-hardware agreement: YES
 python3 verify_tape.py tape/unoq-tape-tampered.jsonl # -> verified: NO, exit 1 (expected)
 ```
+
+## Signed attestation (chain **and** signature)
+
+The board generates an ed25519 keypair on itself (`~/.ssh/witness_ed25519.pem`, private
+key never leaves the board) and signs the tape's head hash. The Thor verifies the
+detached signature against the board's public key:
+
+```bash
+python3 verify_tape.py tape/unoq-tape.jsonl --manifest signing/manifest.json
+                                                   # -> chain: YES / signature: VALID / verified: YES
+python3 verify_tape.py tape/unoq-tape-forged.jsonl --manifest signing/manifest.json
+                                                   # -> chain: YES but head != signed head -> verified: NO
+```
+
+`sha256` in the chain only proves *internal consistency*. The signature proves *the
+board said so*. A forger who recomputes the whole chain still cannot produce the board's
+signature.
+
+## Clock skew bound
+
+```bash
+PYTHONPATH=signing/vendor python3 signing/measure_clock_skew.py --out signing/clock_skew.json
+```
+
+Solves the board-vs-Thor clock offset as an actor-clocks temporal network over
+persistent-SSH round trips; the recorded bound is o ∈ [−18 ms, −9 ms] (the board's clock
+reads 9–18 ms ahead of the Thor's), so a board timestamp `ts` has true time in
+[ts − 18 ms, ts − 9 ms]. See `signing/README.md` for how to build the `actor_clocks`
+Python module.
 
 ## The headline numbers (real, 2026-12-29)
 
@@ -76,7 +107,9 @@ board again (~267 MB total, well inside the board's 2.6 GB free eMMC).
 
 ## Honest limits
 
-The chain is tamper-evident but **not signed** — a tape is attributed to a host by its
-self-reported fingerprint, not by a key. Timestamps come from the board's own clock, with
-no trusted time source. The Thor-side numbers in the report were taken while the GPU was
+The tape is now signed, but the board's key is a plain file in `~/.ssh`, not a secure
+element, and the signature covers only the head hash (a tape extended after signing
+would need a fresh signature). Timestamps still come from the board's own clock; the
+clock offset is now *bounded* against the Thor (o ∈ [−18 ms, −9 ms]) but neither machine
+has a trusted time source, and the board has no NTP client. The Thor-side numbers in the report were taken while the GPU was
 98% busy with unrelated work, so the 5.4x contrast is conservative.

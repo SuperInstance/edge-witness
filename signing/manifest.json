@@ -1,0 +1,12 @@
+{
+  "algorithm": "ed25519",
+  "board_fingerprint": "SHA256:8STiZuq/6cvemv3ZFQa/Sdnn8zRe++/jd9B8a5XvTKA",
+  "board_host": "uno-q",
+  "board_pubkey_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAYtJ8yZhb8Jh0cYK0vPNrck5f5urU3aB3PWh4wvu5axo=\n-----END PUBLIC KEY-----\n",
+  "board_pubkey_ssh": "ssh-ed25519 c3NoLWVkMjU1MTkAAAAgYtJ8yZhb8Jh0cYK0vPNrck5f5urU3aB3PWh4wvu5axo= unoq-witness-board",
+  "head_hash": "7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6",
+  "signature_b64": "8sEpojY6Zct4zk6C4j8X8XH00DTAre09E+c64dk6UmjPWsSxwls1qbbdHsHNVk01ZQglNlA5godO/WUSayo5BQ==",
+  "signature_file": "head.sig",
+  "signed_payload_file": "payload.json",
+  "tape": "tape/unoq-tape.jsonl"
+}

@@ -1,0 +1,34 @@
+{
+  "actor_clocks": {
+    "board_offset_full": false,
+    "board_offset_ms": [
+      -18,
+      -9
+    ],
+    "consistent": true,
+    "declared_board_offset_ms": [
+      -58,
+      -5
+    ],
+    "method": "actor-clocks temporal network (exact interval)"
+  },
+  "board": "arduino@192.168.0.92",
+  "conservative_skew_ms": 25.182008743286133,
+  "event_true_time": "[t_board + offset_lo, t_board + offset_hi]",
+  "offset_hi_ms": -9,
+  "offset_lo_ms": -18,
+  "offset_ms": [
+    -18,
+    -9
+  ],
+  "raw_offset_ms": [
+    -58.382272720336914,
+    -5.041360855102539
+  ],
+  "rtt_ms": {
+    "max": 50.364017486572266,
+    "median": 13.378143310546875,
+    "min": 8.24427604675293
+  },
+  "samples": 60
+}

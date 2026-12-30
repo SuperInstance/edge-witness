@@ -12,7 +12,11 @@ integer-only crosscheck produced the **same SHA-256 digest on both machines**
 (`1fe05fa2f8ea11d0ff80a7df56cc90dbfa8fd711e4fe675c926fe1cf42b40ff5`) — two machines
 that share no memory agreeing over a wire. Tampering with one measurement in the tape was
 detected by the verifier (exit 1, "hash mismatch"). This is the cross-hardware
-attestation seed, running end to end on real hardware.
+attestation seed, running end to end on real hardware. **Since then the tape has been
+signed**: the board holds an ed25519 private key that never leaves it and signs its own
+tape head, so a re-chained forgery — which passes any chain-only check — is caught
+(section 6), and the board's clock offset is bounded against the Thor by an
+actor-clocks temporal network at o ∈ [−18 ms, −9 ms] (section 6.5).
 
 ---
 
@@ -276,7 +280,256 @@ therefore bit-identical on any machine, which is exactly what a cross-hardware a
 test needs. Implementation: `sha256` seeded with each 32 KiB block and re-seeded with
 its own digest.
 
-## 6. Cleanup on the board
+## 6. Signed attestation (north-star C, continued)
+
+*2026-12-29 AKST. The tape is no longer merely tamper-evident: the board now **signs**
+its own tape head with an ed25519 key whose private half never leaves the board, and
+the board's clock offset is bounded against the Thor's.*
+
+### 6.1 Key on the board
+
+The keypair was generated **on the board** and the private key never moved:
+
+```
+$ ssh -o BatchMode=yes arduino@192.168.0.92 \
+    'openssl genpkey -algorithm ed25519 -out ~/.ssh/witness_ed25519.pem; chmod 600 ~/.ssh/witness_ed25519.pem'
+$ ssh -o BatchMode=yes arduino@192.168.0.92 'ls -la ~/.ssh/'
+-rw------- 1 arduino arduino  119 Dec 30 05:33 witness_ed25519.pem
+-rw------- 1 arduino arduino  113 Dec 30 05:33 witness_ed25519.pem.pub
+```
+
+Only the **public** key was copied to the Thor (`signing/board_pubkey.pem`,
+`signing/board_pubkey.pub`). Board fingerprint (SHA-256 of the raw 32-byte ed25519
+public key):
+
+```
+SHA256:8STiZuq/6cvemv3ZFQa/Sdnn8zRe++/jd9B8a5XvTKA
+```
+
+### 6.2 What was signed
+
+The board signs a canonical payload that binds the tape, the head hash, the algorithm
+and the board's own fingerprint. `signing/sign_head.sh` runs on the board:
+
+```
+$ ssh -o BatchMode=yes arduino@192.168.0.92 \
+    '~/witness/sign_head.sh ~/witness/tape/unoq-tape.jsonl ~/witness/signing'
+signed head_hash 7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6
+signature written to /home/arduino/witness/signing/head.sig
+```
+
+Signed payload (`signing/payload.json`, canonical JSON, sorted keys, no whitespace):
+
+```json
+{"algorithm":"ed25519","board_fingerprint":"SHA256:8STiZuq/6cvemv3ZFQa/Sdnn8zRe++/jd9B8a5XvTKA","board_host":"uno-q","head_hash":"7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6","tape":"unoq-tape.jsonl"}
+```
+
+Detached signature: raw 64-byte ed25519 over those exact bytes, `signing/head.sig`,
+base64
+`8sEpojY6Zct4zk6C4j8X8XH00DTAre09E+c64dk6UmjPWsSxwls1qbbdHsHNVk01ZQglNlA5godO/WUSayo5BQ==`.
+The manifest (`signing/manifest.json`) carries the public key, the fingerprint, the
+head hash, the algorithm and the signature.
+
+The signed head hash is the head of the tape the board itself wrote; the copy on the
+Thor is byte-identical to the board's file:
+
+```
+$ ssh arduino@192.168.0.92 'sha256sum ~/witness/tape/unoq-tape.jsonl'
+415669d62545adc3cab2aa732707a016fdd0e6c0acdbed5342d02b6ea3a393a0  /home/arduino/witness/tape/unoq-tape.jsonl
+$ sha256sum tape/unoq-tape.jsonl
+415669d62545adc3cab2aa732707a016fdd0e6c0acdbed5342d02b6ea3a393a0  tape/unoq-tape.jsonl
+```
+
+### 6.3 Verification on the Thor (real output)
+
+Both checks must pass — the chain **and** the signature:
+
+```
+$ cd ~/fleet-handoff/data/unoq-witness
+$ python3 verify_tape.py tape/unoq-tape.jsonl --manifest signing/manifest.json
+tape:     tape/unoq-tape.jsonl
+records:  5
+head:     7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6
+chain:    YES
+head == signed head_hash: YES
+signature: VALID
+  openssl: Signature Verified Successfully
+verified: YES
+$ echo $?
+0
+```
+
+The same check in the fuller form:
+
+```
+$ python3 signing/verify_signature.py --tape tape/unoq-tape.jsonl --manifest signing/manifest.json
+tape:      tape/unoq-tape.jsonl
+manifest:  signing/manifest.json
+chain:     5 records, verified: YES
+head:      7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6
+head == manifest head_hash: YES
+board:     uno-q (SHA256:8STiZuq/6cvemv3ZFQa/Sdnn8zRe++/jd9B8a5XvTKA)
+signature: VALID, algorithm ed25519
+  openssl: Signature Verified Successfully
+payload binds tape+head: YES
+signed payload: {"algorithm": "ed25519", "board_fingerprint": "SHA256:8STiZuq/6cvemv3ZFQa/Sdnn8zRe++/jd9B8a5XvTKA", "board_host": "uno-q", "head_hash": "7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6", "tape": "unoq-tape.jsonl"}
+verified:  YES
+$ echo $?
+0
+```
+
+The plain chain-only path is unchanged and still verifies the 5-record tape:
+
+```
+$ python3 verify_tape.py tape/unoq-tape.jsonl
+tape:     tape/unoq-tape.jsonl
+records:  5
+head:     7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6
+verified: YES
+```
+
+### 6.4 Two ways to fail the check
+
+**(a) Tampered tape** — the classic edit. The chain breaks; the signature over the
+*original* head is still valid (the signature is over the payload, not over the file),
+but the tape's head no longer matches the signed head, and the chain itself fails:
+
+```
+$ python3 verify_tape.py tape/unoq-tape-tampered.jsonl --manifest signing/manifest.json
+tape:     tape/unoq-tape-tampered.jsonl
+records:  5
+head:     7080c0202d8ffaa2ed7c8690b3a3963ce39c13407021c35e3bae518b99ed60a6
+chain:    NO
+  ERROR line 3: hash mismatch
+head == signed head_hash: YES
+signature: VALID
+  openssl: Signature Verified Successfully
+verified: NO
+$ echo $?
+1
+```
+
+**(b) Re-chained forgery** — the interesting one. Here the forger edits the board's
+reported generation throughput (13.47 → 99.99 t/s) **and recomputes the whole chain**,
+so the tape is internally perfect. Chain-only verification cannot see it:
+
+```
+$ python3 signing/make_forged_chain.py tape/unoq-tape.jsonl tape/unoq-tape-forged.jsonl
+forged tape written: tape/unoq-tape-forged.jsonl
+forged head: e5ed4e5d12856d7a537b343c36101c5db0efccd761575ee0d40206a31f29e2c7
+$ python3 verify_tape.py tape/unoq-tape-forged.jsonl
+tape:     tape/unoq-tape-forged.jsonl
+records:  5
+head:     e5ed4e5d12856d7a537b343c36101c5db0efccd761575ee0d40206a31f29e2c7
+verified: YES          <-- chain-only: forgery passes
+$ python3 verify_tape.py tape/unoq-tape-forged.jsonl --manifest signing/manifest.json
+tape:     tape/unoq-tape-forged.jsonl
+records:  5
+head:     e5ed4e5d12856d7a537b343c36101c5db0efccd761575ee0d40206a31f29e2c7
+chain:    YES
+head == signed head_hash: NO
+signature: VALID
+  openssl: Signature Verified Successfully
+verified: NO           <-- signature: forgery caught
+$ echo $?
+1
+```
+
+This is the whole point of the step: the chain alone says "internally consistent",
+the signature says "*this board* said so". A tamperer who can rewrite the tape can
+forge a chain; a tamperer who cannot hold the board's private key cannot forge the
+head.
+
+And a tampered **payload** fails the signature directly:
+
+```
+$ openssl pkeyutl -verify -rawin -pubin -inkey board_pubkey.pem \
+      -in payload.json -sigfile head.sig
+Signature Verification Failure
+$ echo $?
+1
+```
+
+### 6.5 Bounding the board's clock
+
+The tape's timestamps come from the board's own clock, with no trusted time source on
+the board. The last open question was: *how far can the board's clock be from the
+Thor's?* Measured with the actor-clocks crate (0.1.1) as a temporal network.
+
+`signing/measure_clock_skew.py` holds a **persistent** SSH channel to the board and
+asks it to print its own clock, recording `t_send` (Thor, before) / `L` (board) /
+`t_recv` (Thor, after). The board's reading happened at some true time inside
+`[t_send, t_recv]`, so each sample is a constraint on the constant offset
+`o = world − board_local`:
+
+```
+o ∈ [t_send − L, t_recv − L]
+```
+
+Modelled as actor-clocks: the Thor is the reference clock (`offset [0,0]`), the board
+clock is free, and every sample becomes an anchor pair (Thor observation window, board
+reading window) joined by a zero-gap equality constraint, because both anchors describe
+the *same event*. `check()` returns the exact set of offsets consistent with every
+sample at once — the intersection, not a guess.
+
+```
+$ PYTHONPATH=signing/vendor python3 signing/measure_clock_skew.py --samples 60 \
+      --out signing/clock_skew.json
+{
+  "actor_clocks": {
+    "board_offset_full": false,
+    "board_offset_ms": [-18, -9],
+    "consistent": true,
+    "declared_board_offset_ms": [-58, -5],
+    "method": "actor-clocks temporal network (exact interval)"
+  },
+  "board": "arduino@192.168.0.92",
+  "conservative_skew_ms": 25.182008743286133,
+  "event_true_time": "[t_board + offset_lo, t_board + offset_hi]",
+  "offset_hi_ms": -9,
+  "offset_lo_ms": -18,
+  "offset_ms": [-18, -9],
+  "raw_offset_ms": [-58.382272720336914, -5.041360855102539],
+  "rtt_ms": {"max": 50.364017486572266, "median": 13.378143310546875, "min": 8.24427604675293},
+  "samples": 60
+}
+```
+
+**The bound.** The board's clock offset relative to Thor/world time is
+
+> **o ∈ [−18 ms, −9 ms]** (negative ⇒ the board's own clock reads *ahead* of the
+> Thor's by 9–18 ms)
+
+so an event stamped `ts` on the board has true (Thor/world) time in
+
+> **[ts − 18 ms, ts − 9 ms]**
+
+The declared, un-tightened range was [−58 ms, −5 ms]; the temporal network narrowed it
+to a 9 ms window, and the network is consistent (`"consistent": true`) — no sample
+contradicts any other. Round-trip context: median 13.4 ms, max 50.4 ms, min 8.2 ms over
+60 samples on a persistent channel; the plain ICMP picture is comparable
+(`ping -c 10`: min 10.2 / avg 46.9 / max 123.4 ms — ICMP is noisier here than the SSH
+channel). The conservative one-way bound from round-trip alone is max RTT / 2 ≈ 25 ms,
+which is *wider* than the 9 ms the network actually proves.
+
+**Honest limits of this bound.** It is a *network* bound: it assumes the two clocks run
+at the same rate and that the SSH round trip is the only uncertainty. It does not
+correct the tape's timestamps — it states what interval the truth lies in. The
+measurement was taken minutes after the benchmark ran, so it bounds the *current*
+offset; drift between measurement and signing is not covered. And the offset is
+measured against the Thor, which is itself not a trusted time source — for a real
+temporal claim you would want a third anchor (an NTP server, or another board).
+
+### 6.6 What this closes and what it does not
+
+Closed: the tape is now **attributed** to a specific board key, and the board's clock
+is **bounded** rather than assumed. Still open: the board's key is not in a secure
+element, the board has no trusted time source, and only the head hash is signed — so
+a tape that was *extended* after signing would need a fresh signature (the head hash
+covers the whole predecessor chain, so an edited predecessor is caught, but the
+signature says nothing about records added later). A longer tape would want a signed
+head every N records.
+## 7. Cleanup on the board
 
 After the run, the 219 MB model and the 38 MB llama.cpp binaries were removed from the
 board; the scripts and the tape remain at `~/witness/` (12 KB + scripts). Disk returned
@@ -294,7 +547,7 @@ $ df -h / | tail -1
 Nothing on the board was flashed, no password changed, no Wi-Fi credential touched, no
 firmware written. The board's Linux is exactly as it was; only `~/witness/` was added.
 
-## 7. What was blocked / not done
+## 8. What was blocked / not done
 
 - **No 4B model on the board.** Dory2-4B (8.24 GB BF16 / 3.49 GB NVFP4) does not fit
   2.6 GB free disk / 3.6 GiB RAM. Quantizing Dory2-4B to Q4_K_M (~2.3 GB) would *barely*
@@ -308,19 +561,21 @@ firmware written. The board's Linux is exactly as it was; only `~/witness/` was 
   Thor's own dedicated run would be faster. The board was idle.
 - **No STM32U585 Bridge RPC jitter measurement** (ranked #3 in unoq-recon) — out of scope
   for this pass, and it needs the MCU side of the stack.
-- **The tape is not yet *signed*.** It is hash-chained (tamper-evident), but there is no
-  signature over the head hash yet. That is the obvious next step: sign the head hash with
-  a key held on the board, so the Thor can attribute a tape to the board and not merely
-  check its internal consistency.
-- **No attestation of *when* the measurement happened.** Timestamps are the board's own
-  clock (no trusted time source on the board); an actor-clocks style interval would be
-  needed for a real temporal claim.
+- ~~**The tape is not yet *signed*.**~~ **Done** — see section 6. The board signs its
+  own head hash with an ed25519 key held on the board; `verify_tape.py --manifest`
+  now checks chain *and* signature, and a re-chained forgery is caught.
+- ~~**No attestation of *when* the measurement happened.**~~ **Partly done** — see
+  section 6.5. The board's clock offset is now bounded against the Thor by an
+  actor-clocks temporal network (o ∈ [−18 ms, −9 ms]). Still open: the board has no
+  trusted time source of its own, and the Thor is not a trusted anchor either.
 
-## 8. Files
+## 9. Files
 
 - `~/fleet-handoff/data/unoq-witness/` — tapes, verifier, prototype (source of truth on the Thor)
 - `~/fleet-handoff/data/unoq-witness/tape/unoq-tape.jsonl` — the board's tape (5 records)
 - `~/fleet-handoff/data/unoq-witness/tape/thor-tape.jsonl` — the Thor's tape (5 records)
 - `~/fleet-handoff/data/unoq-witness/tape/unoq-tape-tampered.jsonl` — negative fixture
+- `~/fleet-handoff/data/unoq-witness/tape/unoq-tape-forged.jsonl` — negative fixture (re-chained forgery: chain passes, signature fails)
+- `~/fleet-handoff/data/unoq-witness/signing/` — manifest, payload, detached signature, board public key, clock-skew record
 - `https://github.com/SuperInstance/edge-witness` — published prototype + verifier + tapes
 - Board-side copies: `~/witness/` on `uno-q` (scripts + tape, no binaries, no model)

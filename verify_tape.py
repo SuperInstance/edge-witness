@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """Verify a hash-chained measurement tape.
 
-Usage:  verify_tape.py TAPE.jsonl [--json]
+Usage:  verify_tape.py TAPE.jsonl [--json] [--manifest MANIFEST.json]
 
-Exit code 0 if the chain verifies, 1 otherwise.  Prints a human-readable
+With --manifest, the chain AND the board's detached ed25519 signature are
+checked: the tape's head hash must match the signed head hash, and the
+signature must verify against the board public key.
+
+Exit code 0 if the chain verifies (and the signature verifies when a manifest
+is given), 1 otherwise.  Prints a human-readable
 report; with --json prints a machine-readable summary.
 """
 
 import json
+import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "signing"))
 from tape import GENESIS, iter_records, record_hash
 
 
@@ -48,9 +56,44 @@ def verify(tape_path):
 
 def main(argv):
     args = [a for a in argv[1:] if a != "--json"]
+    manifest = None
+    if "--manifest" in argv[1:]:
+        i = argv[1:].index("--manifest")
+        manifest = argv[1:][i + 1]
+        args = [a for a in args if a != manifest]
     if not args:
         print(__doc__)
         return 2
+    if manifest:
+        from verify_signature import verify as verify_signed
+        signed = verify_signed(args[0], manifest)
+        result = {
+            "tape": signed["tape"],
+            "records": signed["chain"]["records"],
+            "verified": signed["verified"],
+            "errors": signed["chain"]["errors"],
+            "head_hash": signed["chain"]["head_hash"],
+            "chain": signed["chain"],
+            "signature": signed["signature"],
+            "head_hash_matches_manifest": signed["head_hash_matches_manifest"],
+            "payload_binds_tape": signed["payload_binds_tape"],
+        }
+        if "--json" in argv[1:]:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print("tape:     %s" % result["tape"])
+            print("records:  %d" % result["records"])
+            print("head:     %s" % result["head_hash"])
+            print("chain:    %s" % ("YES" if result["chain"]["verified"] else "NO"))
+            for e in result["errors"]:
+                print("  ERROR line %(line)s: %(error)s" % e)
+            print("head == signed head_hash: %s" % (
+                "YES" if result["head_hash_matches_manifest"] else "NO"))
+            print("signature: %s" % (
+                "VALID" if result["signature"]["verified"] else "INVALID"))
+            print("  openssl: %s" % result["signature"]["openssl"])
+            print("verified: %s" % ("YES" if result["verified"] else "NO"))
+        return 0 if result["verified"] else 1
     result = verify(args[0])
     if "--json" in argv[1:]:
         print(json.dumps(result, indent=2, sort_keys=True))
